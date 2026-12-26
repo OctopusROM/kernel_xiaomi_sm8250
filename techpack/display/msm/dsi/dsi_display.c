@@ -15,6 +15,7 @@
 #include "dsi_display.h"
 #include "dsi_panel.h"
 #include "dsi_panel_mi.h"
+#include "dsi_mi_feature.h"
 #include "dsi_ctrl.h"
 #include "dsi_ctrl_hw.h"
 #include "dsi_drm.h"
@@ -5093,13 +5094,69 @@ static DEVICE_ATTR(fod_ui, 0444,
 			sysfs_fod_ui_read,
 			NULL);
 
+static ssize_t hdr_hbm_show(struct device *dev,
+			    struct device_attribute *attr, char *buf)
+{
+	struct dsi_display *display = dev_get_drvdata(dev);
+	struct dsi_panel *panel;
+	bool enabled;
+
+	if (!display || !display->panel)
+		return -EINVAL;
+	panel = display->panel;
+
+	/* Report the HDR request, not the temporary FOD or thermal state. */
+	mutex_lock(&panel->panel_lock);
+	enabled = panel->mi_cfg.hdr_hbm_owned && panel->mi_cfg.hbm_enabled;
+	mutex_unlock(&panel->panel_lock);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", enabled);
+}
+
+static ssize_t hdr_hbm_store(struct device *dev,
+			     struct device_attribute *attr, const char *buf,
+			     size_t count)
+{
+	struct dsi_display *display = dev_get_drvdata(dev);
+	bool enabled;
+	int rc;
+
+	if (!display || !display->panel)
+		return -EINVAL;
+	rc = kstrtobool(buf, &enabled);
+	if (rc)
+		return rc;
+
+	rc = dsi_panel_set_disp_param(display->panel, enabled ?
+			DISPPARAM_HBM_HDR_ON : DISPPARAM_HBM_HDR_OFF);
+	return rc ? rc : count;
+}
+
+static DEVICE_ATTR_RW(hdr_hbm);
+
+static umode_t display_attr_visible(struct kobject *kobj,
+				    struct attribute *attr, int index)
+{
+	struct dsi_display *display = dev_get_drvdata(kobj_to_dev(kobj));
+
+	if (attr == &dev_attr_hdr_hbm.attr &&
+	    (!display || !display->panel ||
+	     display->panel->mi_cfg.panel_id != MI_PANEL_ID_J11 ||
+	     !display->panel->mi_cfg.mi_feature_enabled))
+		return 0;
+
+	return attr->mode;
+}
+
 static struct attribute *display_fs_attrs[] = {
 	&dev_attr_fod_ui.attr,
+	&dev_attr_hdr_hbm.attr,
 	NULL,
 };
 
 static struct attribute_group display_fs_attrs_group = {
 	.attrs = display_fs_attrs,
+	.is_visible = display_attr_visible,
 };
 
 static int dsi_display_sysfs_init(struct dsi_display *display)

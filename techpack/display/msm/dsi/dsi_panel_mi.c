@@ -3420,6 +3420,7 @@ int dsi_panel_set_disp_param(struct dsi_panel *panel, u32 param)
 	u32 count;
 	u8 *tx_buf;
 	bool is_thermal_call = false;
+	bool hdr_on, hdr_release;
 	u32 fod_lhbm_level = 0;
 	bool fod_lhbm_low_brightness_enabled = false;
 	bool fod_lhbm_low_brightness_allow = true;
@@ -3439,6 +3440,11 @@ int dsi_panel_set_disp_param(struct dsi_panel *panel, u32 param)
 		goto exit;
 	}
 
+	hdr_on = mi_cfg->panel_id == MI_PANEL_ID_J11 &&
+		 param == DISPPARAM_HBM_HDR_ON;
+	hdr_release = mi_cfg->panel_id == MI_PANEL_ID_J11 &&
+		      param == DISPPARAM_HBM_HDR_OFF;
+
 	if (!panel->panel_initialized
 		&& (param & 0x0F000000) != DISPPARAM_FOD_BACKLIGHT_ON
 		&& (param & 0x0F000000) != DISPPARAM_FOD_BACKLIGHT_OFF
@@ -3447,8 +3453,27 @@ int dsi_panel_set_disp_param(struct dsi_panel *panel, u32 param)
 		&& param != DISPPARAM_CLEAR_THERMAL_HBM_DISABLE
 		&& (param & 0x0000F000) != DISPPARAM_LOW_BRIGHTNESS_FOD
 		&& (param & 0x0000F000) != DISPPARAM_FP_STATUS) {
+		if (hdr_on)
+			rc = -EAGAIN;
 		pr_err("Panel not initialized!\n");
 		goto exit;
+	}
+
+	/* J11 has global HBM commands but no separate HDR command sets. */
+	if (hdr_on) {
+		/* Cold ON can skip set_power and retain its OFF cache. */
+		if (mi_cfg->in_aod ||
+		    mi_cfg->last_bl_level != panel->bl_config.bl_max_level) {
+			rc = -EAGAIN;
+			goto exit;
+		}
+		if (mi_cfg->hbm_enabled)
+			goto exit;
+		param = DISPPARAM_HBM_ON;
+	} else if (hdr_release) {
+		if (!mi_cfg->hdr_hbm_owned)
+			goto exit;
+		param = DISPPARAM_HBM_OFF;
 	}
 
 	if ((panel->host_config.phy_type == DSI_PHY_TYPE_CPHY)
@@ -3632,16 +3657,19 @@ int dsi_panel_set_disp_param(struct dsi_panel *panel, u32 param)
 		break;
 	case DISPPARAM_HBM_ON:
 		pr_info("hbm on needed, thermal_hbm_disabled = %d, fod_hbm_enabled = %d\n", mi_cfg->thermal_hbm_disabled, mi_cfg->fod_hbm_enabled);
-		mi_cfg->hbm_enabled = true;
 		if (!mi_cfg->fod_hbm_enabled && !mi_cfg->thermal_hbm_disabled) {
 			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_HBM_ON);
+			if (rc && hdr_on)
+				break;
 			pr_info("hbm on\n");
 			if (is_thermal_call) {
 				pr_info("thermal clear hbm limit, restore previous hbm on\n");
 			}
 			mi_cfg->dimming_state = STATE_DIM_BLOCK;
-
 		}
+		mi_cfg->hbm_enabled = true;
+		if (hdr_on)
+			mi_cfg->hdr_hbm_owned = true;
 		break;
 	case DISPPARAM_HBM_OFF:
 		if (param & DISPPARAM_THERMAL_SET)
@@ -3676,14 +3704,19 @@ int dsi_panel_set_disp_param(struct dsi_panel *panel, u32 param)
 				}
 			}
 			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_HBM_OFF);
+			if (rc && hdr_release)
+				break;
 			pr_info("hbm off\n");
 			mi_cfg->dimming_state = STATE_DIM_RESTORE;
-			if (is_thermal_call) {
+			if (is_thermal_call)
 				pr_info("thermal set hbm limit, hbm off\n");
-			} else
-				mi_cfg->hbm_enabled = false;
-
 		}
+		/* Do not restore an expired HDR request when FOD completes. */
+		if (!is_thermal_call &&
+		    (!mi_cfg->fod_hbm_enabled || hdr_release))
+			mi_cfg->hbm_enabled = false;
+		if (hdr_release)
+			mi_cfg->hdr_hbm_owned = false;
 		break;
 	case DISPPARAM_HBM_HDR_ON:
 		pr_info("hbm hdr on\n");

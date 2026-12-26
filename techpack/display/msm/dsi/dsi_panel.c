@@ -4715,15 +4715,15 @@ int dsi_panel_set_lp1(struct dsi_panel *panel)
 	int rc = 0;
 	struct dsi_panel_mi_cfg *mi_cfg;
 
-	mi_cfg = &panel->mi_cfg;
-	mi_cfg->hbm_enabled = false;
-
 	if (!panel) {
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
 
 	mutex_lock(&panel->panel_lock);
+	mi_cfg = &panel->mi_cfg;
+	mi_cfg->hbm_enabled = false;
+	mi_cfg->hdr_hbm_owned = false;
 	if (!panel->panel_initialized)
 		goto exit;
 
@@ -4758,14 +4758,15 @@ int dsi_panel_set_lp2(struct dsi_panel *panel)
 	int rc = 0;
 	struct dsi_panel_mi_cfg *mi_cfg;
 
-	mi_cfg = &panel->mi_cfg;
-	mi_cfg->hbm_enabled = false;
 	if (!panel) {
 		DSI_ERR("invalid params\n");
 		return -EINVAL;
 	}
 
 	mutex_lock(&panel->panel_lock);
+	mi_cfg = &panel->mi_cfg;
+	mi_cfg->hbm_enabled = false;
+	mi_cfg->hdr_hbm_owned = false;
 	if (!panel->panel_initialized)
 		goto exit;
 
@@ -5251,6 +5252,7 @@ int dsi_panel_enable(struct dsi_panel *panel)
 	}
 
 	mi_cfg->hbm_enabled = false;
+	mi_cfg->hdr_hbm_owned = false;
 	mi_cfg->fod_hbm_enabled = false;
 	mi_cfg->fod_hbm_layer_enabled = false;
 	mi_cfg->fod_backlight_flag = false;

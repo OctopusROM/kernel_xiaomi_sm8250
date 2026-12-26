@@ -36,6 +36,7 @@
 #define DEFAULT_CABC_WRITE_DELAY          3000
 
 #define MAX_VSYNC_COUNT                   200
+#define MI_PANEL_ID_J11                   0x4A323200380801ULL
 
 enum doze_bkl {
 	DOZE_TO_NORMAL = 0,
@@ -246,6 +247,7 @@ struct dsi_panel_mi_cfg {
 	bool fod_hbm_layer_enabled;
 	bool fod_skip_nolp;
 	bool fod_to_nolp;
+	bool hdr_hbm_owned;
 	u32 doze_brightness_state;
 	u32 unset_doze_brightness;
 	u32 fod_off_dimming_delay;
