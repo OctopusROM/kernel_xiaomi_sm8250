@@ -4580,8 +4580,8 @@ error:
 	return dim_layer;
 }
 
-static void sde_crtc_fod_atomic_check(struct sde_crtc_state *cstate,
-		struct plane_state *pstates, int cnt)
+static int sde_crtc_fod_atomic_check(struct sde_crtc_state *cstate,
+				     struct plane_state *pstates, int cnt)
 {
 	uint32_t dim_layer_stage;
 	int plane_idx;
@@ -4592,18 +4592,20 @@ static void sde_crtc_fod_atomic_check(struct sde_crtc_state *cstate,
 
 	if (plane_idx == cnt) {
 		cstate->fod_dim_layer = NULL;
-	} else {
-		dim_layer_stage = pstates[plane_idx].stage;
-		cstate->fod_dim_layer = sde_crtc_setup_fod_dim_layer(cstate,
-				dim_layer_stage);
+		return 0;
 	}
 
+	dim_layer_stage = pstates[plane_idx].stage;
+	cstate->fod_dim_layer =
+		sde_crtc_setup_fod_dim_layer(cstate, dim_layer_stage);
 	if (!cstate->fod_dim_layer)
-		return;
+		return -ENOSPC;
 
 	for (plane_idx = 0; plane_idx < cnt; plane_idx++)
 		if (pstates[plane_idx].stage >= dim_layer_stage)
 			pstates[plane_idx].stage++;
+
+	return 0;
 }
 
 static int _sde_crtc_check_secure_conn(struct drm_crtc *crtc,
@@ -4860,7 +4862,7 @@ static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 		int cnt)
 {
 	int rc = 0, i, z_pos;
-	u32 zpos_cnt = 0;
+	u32 stage, zpos_cnt = 0;
 	struct drm_crtc *crtc;
 	struct sde_kms *kms;
 
@@ -4910,11 +4912,16 @@ static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 			zpos_cnt++;
 		}
 
-		if (!kms->catalog->has_base_layer)
-			pstates[i].sde_pstate->stage = z_pos + SDE_STAGE_0;
-		else
-			pstates[i].sde_pstate->stage = z_pos;
+		/*
+		 * The FOD insertion can push a higher plane past the last LM
+		 * register even when the dim layer itself fits.
+		 */
+		stage = z_pos + (kms->catalog->has_base_layer ? 0 : SDE_STAGE_0);
+		if (cstate->fod_dim_layer &&
+		    stage > kms->catalog->max_mixer_blendstages)
+			return -ENOSPC;
 
+		pstates[i].sde_pstate->stage = stage;
 		SDE_DEBUG("%s: zpos %d", sde_crtc->name, z_pos);
 	}
 	return rc;
@@ -4949,7 +4956,9 @@ static int _sde_crtc_atomic_check_pstates(struct drm_crtc *crtc,
 	if (rc)
 		return rc;
 
-	sde_crtc_fod_atomic_check(cstate, pstates, cnt);
+	rc = sde_crtc_fod_atomic_check(cstate, pstates, cnt);
+	if (rc)
+		return rc;
 
 	/* assign mixer stages based on sorted zpos property */
 	rc = _sde_crtc_check_zpos(state, sde_crtc, pstates, cstate, mode, cnt);
@@ -5324,6 +5333,26 @@ static void _sde_crtc_install_cp_properties(struct sde_kms_info *info,
 				catalog->dspp[0].sblk->rc.mem_total_size);
 }
 
+static u32 sde_crtc_blendstage_budget(const struct sde_kms *kms)
+{
+	u32 stages = kms->catalog->max_mixer_blendstages;
+	int i;
+
+	/*
+	 * J11 uses a full-screen FOD dim layer not visible to HWC. Leave
+	 * one slot for it without changing the hardware's actual limit.
+	 */
+	for (i = 0; i < kms->dsi_display_count; i++) {
+		struct dsi_display *display = kms->dsi_displays[i];
+
+		if (display && display->panel && stages > 1 &&
+		    display->panel->mi_cfg.panel_id == MI_PANEL_ID_J11)
+			return stages - 1;
+	}
+
+	return stages;
+}
+
 /**
  * sde_crtc_install_properties - install all drm properties for crtc
  * @crtc: Pointer to drm crtc structure
@@ -5468,7 +5497,7 @@ static void sde_crtc_install_properties(struct drm_crtc *crtc,
 	sde_kms_info_add_keyint(info, "max_linewidth",
 			catalog->max_mixer_width);
 	sde_kms_info_add_keyint(info, "max_blendstages",
-			catalog->max_mixer_blendstages);
+			sde_crtc_blendstage_budget(sde_kms));
 	if (catalog->qseed_type == SDE_SSPP_SCALER_QSEED2)
 		sde_kms_info_add_keystr(info, "qseed_type", "qseed2");
 	if (catalog->qseed_type == SDE_SSPP_SCALER_QSEED3)
